@@ -19,6 +19,8 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
@@ -26,9 +28,16 @@ import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.TypedValue
 import android.view.Choreographer
 import android.view.Gravity
@@ -48,6 +57,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Calendar
+import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -79,13 +89,24 @@ class FloatingEmoService : Service(), SensorEventListener {
     private var longPressRunnable: Runnable? = null
     private var isTucked = false
     private var lastTapTime = 0L
+    private var rapidTapCount = 0
     private var lastClipText = ""
     private var lastShakeTime = 0L
+    private var isTorchOn = false
+
+    private var screenSessionStartMillis = System.currentTimeMillis()
+    private var breakAlertSentForSession = false
+    private var lastWeatherPollMillis = 0L
+    private var lastMarketPollMillis = 0L
 
     private var mediaSessionManager: MediaSessionManager? = null
     private var activeMediaControllers: List<MediaController> = emptyList()
     private var sensorManager: SensorManager? = null
     private var clipboardManager: ClipboardManager? = null
+
+    private var textToSpeech: TextToSpeech? = null
+    private var ttsReady = false
+    private var speechRecognizer: SpeechRecognizer? = null
 
     private var lastFrameNanos = 0L
     private var isRunningLoop = false
@@ -93,12 +114,14 @@ class FloatingEmoService : Service(), SensorEventListener {
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!isRunningLoop) return
-            if (lastFrameNanos != 0L) {
-                val dt = ((frameTimeNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
-                emoFaceView.stepAnimation(dt)
-                emoFaceView.invalidate()
+            if (!EmoStateBus.isPocketSleep) {
+                if (lastFrameNanos != 0L) {
+                    val dt = ((frameTimeNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                    emoFaceView.stepAnimation(dt)
+                    emoFaceView.invalidate()
+                }
+                lastFrameNanos = frameTimeNanos
             }
-            lastFrameNanos = frameTimeNanos
             Choreographer.getInstance().postFrameCallback(this)
         }
     }
@@ -109,7 +132,10 @@ class FloatingEmoService : Service(), SensorEventListener {
             checkSilentAndDndState()
             checkFocusTimerCompletion()
             checkForegroundAppContext()
-            uiHandler.postDelayed(this, 2500L)
+            checkScreenTimeBreakReminder()
+            pollWeatherIfDue()
+            pollMarketIfDue()
+            uiHandler.postDelayed(this, 3000L)
         }
     }
 
@@ -156,13 +182,25 @@ class FloatingEmoService : Service(), SensorEventListener {
                     EmoStateBus.updatePower(charging, pct)
                 }
 
+                Intent.ACTION_SCREEN_ON -> {
+                    screenSessionStartMillis = System.currentTimeMillis()
+                    breakAlertSentForSession = false
+                }
+
+                Intent.ACTION_SCREEN_OFF -> {
+                    breakAlertSentForSession = false
+                }
+
                 Intent.ACTION_USER_PRESENT -> {
+                    screenSessionStartMillis = System.currentTimeMillis()
+                    breakAlertSentForSession = false
                     untuckVisorIfNeeded()
                     emoFaceView.triggerMood(EmoFaceView.Mood.HAPPY, 2600L)
                     if (!EmoStateBus.isSilentShyMode) {
+                        val weatherTag = if (EmoStateBus.weatherTempC.isNotEmpty()) " (${EmoStateBus.weatherTempC})" else ""
                         showNotificationBubble(
                             EmoBubbleEvent(
-                                sender = "EMO",
+                                sender = "EMO$weatherTag",
                                 preview = buildUnlockGreeting(),
                                 appPackage = ""
                             )
@@ -198,6 +236,10 @@ class FloatingEmoService : Service(), SensorEventListener {
         uiHandler.post { emoFaceView.applyTheme(theme) }
     }
 
+    private val accessoryListener: (VisorAccessory) -> Unit = { acc ->
+        uiHandler.post { emoFaceView.applyAccessory(acc) }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -210,10 +252,13 @@ class FloatingEmoService : Service(), SensorEventListener {
         createBubbleOverlay()
         createDockOverlay()
         createInteractivePanelOverlay()
+        initVoiceAndSpeech()
 
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_BATTERY_CHANGED)
             addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
         }
         registerReceiver(systemEventReceiver, filter)
 
@@ -224,11 +269,15 @@ class FloatingEmoService : Service(), SensorEventListener {
         sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let { accel ->
             sensorManager?.registerListener(this, accel, SensorManager.SENSOR_DELAY_UI)
         }
+        sensorManager?.getDefaultSensor(Sensor.TYPE_PROXIMITY)?.let { prox ->
+            sensorManager?.registerListener(this, prox, SensorManager.SENSOR_DELAY_NORMAL)
+        }
 
         EmoStateBus.addBubbleListener(bubbleListener)
         EmoStateBus.addPowerListener(powerListener)
         EmoStateBus.addMusicListener(musicListener)
         EmoStateBus.addThemeListener(themeListener)
+        EmoStateBus.addAccessoryListener(accessoryListener)
 
         setupAutoMediaDetection()
 
@@ -257,12 +306,19 @@ class FloatingEmoService : Service(), SensorEventListener {
             sensorManager?.unregisterListener(this)
         } catch (_: Exception) {
         }
+        try {
+            speechRecognizer?.destroy()
+            textToSpeech?.stop()
+            textToSpeech?.shutdown()
+        } catch (_: Exception) {
+        }
         cleanupAutoMediaDetection()
 
         EmoStateBus.removeBubbleListener(bubbleListener)
         EmoStateBus.removePowerListener(powerListener)
         EmoStateBus.removeMusicListener(musicListener)
         EmoStateBus.removeThemeListener(themeListener)
+        EmoStateBus.removeAccessoryListener(accessoryListener)
 
         removeViewSafely(emoFaceView)
         bubbleView?.let { removeViewSafely(it) }
@@ -271,28 +327,71 @@ class FloatingEmoService : Service(), SensorEventListener {
         super.onDestroy()
     }
 
+    private fun initVoiceAndSpeech() {
+        textToSpeech = TextToSpeech(this) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                textToSpeech?.language = Locale.US
+                textToSpeech?.setPitch(1.22f)
+                textToSpeech?.setSpeechRate(1.06f)
+                textToSpeech?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {
+                        EmoStateBus.isSpeakingVoice = true
+                    }
+
+                    override fun onDone(utteranceId: String?) {
+                        EmoStateBus.isSpeakingVoice = false
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        EmoStateBus.isSpeakingVoice = false
+                    }
+                })
+                ttsReady = true
+            }
+        }
+    }
+
+    private fun speakOutLoud(text: String) {
+        if (!EmoStateBus.voiceSpeakEnabled || !ttsReady || EmoStateBus.isSilentShyMode) return
+        val clean = text.replace(Regex("[*#`]"), "").take(220)
+        textToSpeech?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "emo_tts_${System.currentTimeMillis()}")
+    }
+
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
     override fun onSensorChanged(event: SensorEvent?) {
-        if (!EmoStateBus.shakeShuffleEnabled) return
-        if (event?.sensor?.type != Sensor.TYPE_ACCELEROMETER) return
-        val x = event.values[0]
-        val y = event.values[1]
-        val z = event.values[2]
-        val gForce = sqrt((x * x + y * y + z * z).toDouble()) / SensorManager.GRAVITY_EARTH
-        if (gForce > 2.45) {
-            val now = System.currentTimeMillis()
-            if (now - lastShakeTime > 1600L) {
-                lastShakeTime = now
-                uiHandler.post {
-                    untuckVisorIfNeeded()
-                    toggleAppDock(forceClose = true)
-                    closeInteractivePanel()
-                    bubbleView?.visibility = View.GONE
-                    val nextTheme = EmoStateBus.currentTheme.next()
-                    EmoStateBus.setTheme(this, nextTheme)
-                    emoFaceView.triggerMood(EmoFaceView.Mood.DIZZY, 1800L)
-                    scheduleIdleTuck()
+        when (event?.sensor?.type) {
+            Sensor.TYPE_PROXIMITY -> {
+                val maxRange = event.sensor.maximumRange
+                val near = event.values[0] < maxRange && event.values[0] < 3.5f
+                if (EmoStateBus.isPocketSleep != near) {
+                    EmoStateBus.isPocketSleep = near
+                    uiHandler.post { emoFaceView.invalidate() }
+                }
+            }
+
+            Sensor.TYPE_ACCELEROMETER -> {
+                if (!EmoStateBus.shakeShuffleEnabled || EmoStateBus.isPocketSleep) return
+                val x = event.values[0]
+                val y = event.values[1]
+                val z = event.values[2]
+                val gForce = sqrt((x * x + y * y + z * z).toDouble()) / SensorManager.GRAVITY_EARTH
+                if (gForce > 2.45) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastShakeTime > 1600L) {
+                        lastShakeTime = now
+                        uiHandler.post {
+                            untuckVisorIfNeeded()
+                            toggleAppDock(forceClose = true)
+                            closeInteractivePanel()
+                            bubbleView?.visibility = View.GONE
+                            val nextTheme = EmoStateBus.currentTheme.next()
+                            EmoStateBus.setTheme(this, nextTheme)
+                            emoFaceView.triggerMood(EmoFaceView.Mood.DIZZY, 1800L)
+                            scheduleIdleTuck()
+                        }
+                    }
                 }
             }
         }
@@ -314,6 +413,23 @@ class FloatingEmoService : Service(), SensorEventListener {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         val dndActive = nm?.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
         EmoStateBus.isSilentShyMode = ringerSilent || dndActive
+    }
+
+    private fun checkScreenTimeBreakReminder() {
+        if (!EmoStateBus.breakReminderEnabled || breakAlertSentForSession || EmoStateBus.isSilentShyMode) return
+        val elapsedMinutes = (System.currentTimeMillis() - screenSessionStartMillis) / 60_000L
+        if (elapsedMinutes >= 60L) {
+            breakAlertSentForSession = true
+            untuckVisorIfNeeded()
+            emoFaceView.triggerMood(EmoFaceView.Mood.SHY, 3200L)
+            showNotificationBubble(
+                EmoBubbleEvent(
+                    sender = "Break Check (1h)",
+                    preview = "Been locked in for an hour—grab some water & rest your eyes!",
+                    appPackage = ""
+                )
+            )
+        }
     }
 
     private fun checkFocusTimerCompletion() {
@@ -345,6 +461,92 @@ class FloatingEmoService : Service(), SensorEventListener {
             }
         } catch (_: Exception) {
             EmoStateBus.appContextMode = AppContextMode.NEUTRAL
+        }
+    }
+
+    private fun pollWeatherIfDue() {
+        val now = System.currentTimeMillis()
+        if (now - lastWeatherPollMillis < 30 * 60_000L) return
+        lastWeatherPollMillis = now
+        val lat = EmoStateBus.getWeatherLat(this)
+        val lon = EmoStateBus.getWeatherLon(this)
+        ioExecutor.execute {
+            try {
+                val url = URL("https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current_weather=true")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                }
+                val raw = conn.inputStream.bufferedReader().use { it.readText() }
+                val cw = JSONObject(raw).getJSONObject("current_weather")
+                val temp = cw.getDouble("temperature")
+                val code = cw.getInt("weathercode")
+                val isDay = cw.optInt("is_day", 1) == 1
+                EmoStateBus.weatherTempC = "${temp.toInt()}°C"
+                EmoStateBus.weatherEffect = when {
+                    code in 51..67 || code in 80..82 || code >= 95 -> WeatherEffect.RAIN
+                    temp <= 15.0 -> WeatherEffect.COLD
+                    isDay && code in 0..2 -> WeatherEffect.SUNNY
+                    else -> WeatherEffect.CLEAR
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun pollMarketIfDue() {
+        val target = EmoStateBus.getMarketTarget(this)
+        if (target <= 0.0 || EmoStateBus.isMarketAlreadyAlerted(this)) return
+        val now = System.currentTimeMillis()
+        if (now - lastMarketPollMillis < 5 * 60_000L) return
+        lastMarketPollMillis = now
+        val symbol = EmoStateBus.getMarketSymbol(this)
+        ioExecutor.execute {
+            try {
+                val coinId = when (symbol) {
+                    "ETH" -> "ethereum"
+                    "SOL" -> "solana"
+                    "XAU", "GOLD", "XAUUSD" -> "pax-gold"
+                    else -> "bitcoin"
+                }
+                val url = URL("https://api.coingecko.com/api/v3/simple/price?ids=$coinId&vs_currencies=usd")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                }
+                val raw = conn.inputStream.bufferedReader().use { it.readText() }
+                val price = JSONObject(raw).getJSONObject(coinId).getDouble("usd")
+                if (price >= target) {
+                    EmoStateBus.setMarketAlreadyAlerted(this, true)
+                    uiHandler.post {
+                        untuckVisorIfNeeded()
+                        emoFaceView.triggerMood(EmoFaceView.Mood.SURPRISED, 4000L)
+                        showNotificationBubble(
+                            EmoBubbleEvent(
+                                sender = "$symbol Alert",
+                                preview = "$symbol hit $${String.format(Locale.US, "%.2f", price)} (target $$target)",
+                                appPackage = ""
+                            )
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun toggleFlashlight() {
+        try {
+            val camMgr = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val cameraId = camMgr.cameraIdList.firstOrNull { id ->
+                camMgr.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: return
+            isTorchOn = !isTorchOn
+            camMgr.setTorchMode(cameraId, isTorchOn)
+            emoFaceView.triggerMood(if (isTorchOn) EmoFaceView.Mood.SURPRISED else EmoFaceView.Mood.HAPPY, 1400L)
+            Toast.makeText(this, if (isTorchOn) "Flashlight ON" else "Flashlight OFF", Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) {
+            Toast.makeText(this, "Flashlight unavailable", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -482,6 +684,7 @@ class FloatingEmoService : Service(), SensorEventListener {
         var lastRawY = 0f
         var lastEventTime = 0L
         var movedDistance = 0f
+        var strokePathDistance = 0f
         var longPressTriggered = false
 
         emoFaceView.setOnTouchListener { v, event ->
@@ -497,6 +700,7 @@ class FloatingEmoService : Service(), SensorEventListener {
                     initialX = emoParams.x
                     initialY = emoParams.y
                     movedDistance = 0f
+                    strokePathDistance = 0f
                     longPressTriggered = false
 
                     longPressRunnable?.let { uiHandler.removeCallbacks(it) }
@@ -513,6 +717,8 @@ class FloatingEmoService : Service(), SensorEventListener {
                 }
 
                 MotionEvent.ACTION_MOVE -> {
+                    val stepDist = hypot((event.rawX - lastRawX).toDouble(), (event.rawY - lastRawY).toDouble()).toFloat()
+                    strokePathDistance += stepDist
                     val dx = (event.rawX - downRawX).toInt()
                     val dy = (event.rawY - downRawY).toInt()
                     movedDistance = hypot((event.rawX - downRawX).toDouble(), (event.rawY - downRawY).toDouble()).toFloat()
@@ -520,21 +726,26 @@ class FloatingEmoService : Service(), SensorEventListener {
                         longPressRunnable?.let { uiHandler.removeCallbacks(it) }
                     }
 
-                    val dtMs = (event.eventTime - lastEventTime).coerceAtLeast(1L)
-                    val vx = ((event.rawX - lastRawX) / dtMs) * 1000f
-                    val vy = ((event.rawY - lastRawY) / dtMs) * 1000f
+                    // Gentle circular rubbing without moving far triggers Love/Petting mood
+                    if (movedDistance < dp(16) && strokePathDistance > dp(45)) {
+                        emoFaceView.triggerMood(EmoFaceView.Mood.LOVE, 2200L)
+                    } else {
+                        val dtMs = (event.eventTime - lastEventTime).coerceAtLeast(1L)
+                        val vx = ((event.rawX - lastRawX) / dtMs) * 1000f
+                        val vy = ((event.rawY - lastRawY) / dtMs) * 1000f
 
-                    val metrics = resources.displayMetrics
-                    emoParams.x = (initialX + dx).coerceIn(0, (metrics.widthPixels - emoParams.width).coerceAtLeast(0))
-                    emoParams.y = (initialY + dy).coerceIn(dp(20), (metrics.heightPixels - emoParams.height - dp(20)).coerceAtLeast(dp(20)))
-                    emoFaceView.setDragTilt(vx, vy)
+                        val metrics = resources.displayMetrics
+                        emoParams.x = (initialX + dx).coerceIn(0, (metrics.widthPixels - emoParams.width).coerceAtLeast(0))
+                        emoParams.y = (initialY + dy).coerceIn(dp(20), (metrics.heightPixels - emoParams.height - dp(20)).coerceAtLeast(dp(20)))
+                        emoFaceView.setDragTilt(vx, vy)
 
-                    if (hypot(vx.toDouble(), vy.toDouble()) > 2500.0) {
-                        emoFaceView.triggerMood(EmoFaceView.Mood.DIZZY, 1800L)
+                        if (hypot(vx.toDouble(), vy.toDouble()) > 2500.0) {
+                            emoFaceView.triggerMood(EmoFaceView.Mood.DIZZY, 1800L)
+                        }
+
+                        windowManager.updateViewLayout(emoFaceView, emoParams)
+                        if (isDockVisible) positionDockNearEmo()
                     }
-
-                    windowManager.updateViewLayout(emoFaceView, emoParams)
-                    if (isDockVisible) positionDockNearEmo()
 
                     lastRawX = event.rawX
                     lastRawY = event.rawY
@@ -548,23 +759,33 @@ class FloatingEmoService : Service(), SensorEventListener {
                     if (longPressTriggered) {
                         return@setOnTouchListener true
                     }
-                    if (movedDistance < dp(10)) {
+                    if (strokePathDistance > dp(45) && movedDistance < dp(16)) {
+                        emoFaceView.triggerMood(EmoFaceView.Mood.LOVE, 2400L)
+                    } else if (movedDistance < dp(10)) {
                         v.performClick()
                         val now = System.currentTimeMillis()
                         if (now - lastTapTime < 280L) {
-                            val nextTheme = EmoStateBus.currentTheme.next()
-                            EmoStateBus.setTheme(this, nextTheme)
-                            emoFaceView.triggerMood(EmoFaceView.Mood.HAPPY, 1400L)
-                            Toast.makeText(this, "Theme: ${nextTheme.label}", Toast.LENGTH_SHORT).show()
-                            lastTapTime = 0L
+                            rapidTapCount++
+                            if (rapidTapCount >= 3) {
+                                rapidTapCount = 0
+                                toggleAppDock(forceClose = true)
+                                emoFaceView.triggerMood(EmoFaceView.Mood.ANNOYED, 2200L)
+                                val metrics = resources.displayMetrics
+                                emoParams.y = (emoParams.y + dp(60)).coerceIn(dp(40), (metrics.heightPixels - dp(120)).coerceAtLeast(dp(40)))
+                                windowManager.updateViewLayout(emoFaceView, emoParams)
+                            } else {
+                                val nextTheme = EmoStateBus.currentTheme.next()
+                                EmoStateBus.setTheme(this, nextTheme)
+                                emoFaceView.triggerMood(EmoFaceView.Mood.HAPPY, 1400L)
+                                Toast.makeText(this, "Theme: ${nextTheme.label}", Toast.LENGTH_SHORT).show()
+                            }
+                            lastTapTime = now
                         } else {
+                            rapidTapCount = 1
                             lastTapTime = now
                             toggleAppDock()
                         }
                     } else {
-                        if (abs(emoParams.x - initialX) < dp(16) && abs(emoParams.y - initialY) < dp(16)) {
-                            emoFaceView.triggerMood(EmoFaceView.Mood.HAPPY, 1800L)
-                        }
                         snapToNearestEdge()
                     }
                     scheduleIdleTuck()
@@ -730,22 +951,15 @@ class FloatingEmoService : Service(), SensorEventListener {
         val root = dockView ?: return
         root.removeAllViews()
 
-        // Top tab & quick-tool strip: Favs | Recent | Note | Timer | AI
-        val topStrip = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(6))
-        }
-
         fun makeChip(label: String, active: Boolean = false, onClick: () -> Unit): TextView {
             return TextView(this).apply {
                 text = label
-                textSize = 10.5f
+                textSize = 10f
                 setTextColor(if (active) 0xFF0A0E17.toInt() else 0xFF00F0FF.toInt())
-                setPadding(dp(7), dp(3), dp(7), dp(3))
+                setPadding(dp(6), dp(3), dp(6), dp(3))
                 background = GradientDrawable().apply {
                     setColor(if (active) 0xFF00F0FF.toInt() else 0x2200F0FF)
-                    cornerRadius = dp(10).toFloat()
+                    cornerRadius = dp(9).toFloat()
                 }
                 val lp = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -756,6 +970,12 @@ class FloatingEmoService : Service(), SensorEventListener {
             }
         }
 
+        // Row 1: Favs | Recent | Note | AI
+        val topStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(5))
+        }
         topStrip.addView(makeChip("Favs", !showRecentTab) {
             showRecentTab = false
             rebuildDockItems()
@@ -770,19 +990,39 @@ class FloatingEmoService : Service(), SensorEventListener {
             toggleAppDock(forceClose = true)
             openInteractivePanel(isAiChat = false)
         })
-        topStrip.addView(makeChip("15m") {
-            EmoStateBus.startFocusTimer(15)
-            toggleAppDock(forceClose = true)
-            Toast.makeText(this, "15-min focus timer started", Toast.LENGTH_SHORT).show()
-        })
         topStrip.addView(makeChip("AI") {
             toggleAppDock(forceClose = true)
             openInteractivePanel(isAiChat = true)
         })
-
         root.addView(topStrip)
 
-        // App icons row
+        // Row 2: 15m Timer | Torch | Wi-Fi | Hat
+        val toolStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(6))
+        }
+        toolStrip.addView(makeChip("15m") {
+            EmoStateBus.startFocusTimer(15)
+            toggleAppDock(forceClose = true)
+            Toast.makeText(this, "15-min focus timer started", Toast.LENGTH_SHORT).show()
+        })
+        toolStrip.addView(makeChip(if (isTorchOn) "Torch:ON" else "Torch", isTorchOn) {
+            toggleFlashlight()
+            rebuildDockItems()
+        })
+        toolStrip.addView(makeChip("Wi-Fi") {
+            toggleAppDock(forceClose = true)
+            startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        })
+        toolStrip.addView(makeChip("Hat") {
+            val nextAcc = EmoStateBus.currentAccessory.next()
+            EmoStateBus.setAccessory(this, nextAcc)
+            Toast.makeText(this, "Accessory: ${nextAcc.label}", Toast.LENGTH_SHORT).show()
+        })
+        root.addView(toolStrip)
+
+        // Row 3: App icons
         val appsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -851,8 +1091,8 @@ class FloatingEmoService : Service(), SensorEventListener {
         bar.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
 
         val metrics = resources.displayMetrics
-        val dockW = bar.measuredWidth.coerceAtLeast(dp(180))
-        val dockH = bar.measuredHeight.coerceAtLeast(dp(76))
+        val dockW = bar.measuredWidth.coerceAtLeast(dp(185))
+        val dockH = bar.measuredHeight.coerceAtLeast(dp(105))
         val visorW = emoParams.width
 
         params.x = if (emoParams.x + visorW + dockW + dp(10) < metrics.widthPixels) {
@@ -895,10 +1135,10 @@ class FloatingEmoService : Service(), SensorEventListener {
         }
 
         panelParams = overlayLayoutParams(
-            dp(260),
+            dp(265),
             WindowManager.LayoutParams.WRAP_CONTENT,
             dp(36),
-            dp(140),
+            dp(120),
             focusable = true
         )
         panelView = panel
@@ -915,7 +1155,7 @@ class FloatingEmoService : Service(), SensorEventListener {
             gravity = Gravity.CENTER_VERTICAL
         }
         val titleTv = TextView(this).apply {
-            text = if (isAiChat) "Ask EMO (Gemini)" else "EMO Quick Scratchpad"
+            text = if (isAiChat) "Ask EMO (Voice / Text)" else "EMO Quick Scratchpad"
             setTextColor(0xFF00F0FF.toInt())
             textSize = 14f
             setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -937,7 +1177,7 @@ class FloatingEmoService : Service(), SensorEventListener {
             textSize = 12f
             setPadding(0, dp(6), 0, dp(6))
             visibility = if (isAiChat) View.VISIBLE else View.GONE
-            text = "Tap send to chat with EMO right over your screen."
+            text = "Type or tap Mic to talk with EMO."
         }
         panel.addView(replyTv)
 
@@ -954,8 +1194,14 @@ class FloatingEmoService : Service(), SensorEventListener {
         }
         panel.addView(inputEt)
 
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
         val actionBtn = Button(this).apply {
-            text = if (isAiChat) "Send to EMO" else "Save & Close"
+            text = if (isAiChat) "Send" else "Save & Close"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
                 val text = inputEt.text.toString().trim()
                 if (!isAiChat) {
@@ -964,24 +1210,84 @@ class FloatingEmoService : Service(), SensorEventListener {
                     Toast.makeText(this@FloatingEmoService, "Note saved", Toast.LENGTH_SHORT).show()
                     closeInteractivePanel()
                 } else if (text.isNotEmpty()) {
-                    replyTv.text = "Thinking..."
-                    emoFaceView.triggerMood(EmoFaceView.Mood.THINKING, 8000L)
-                    queryGeminiForEmo(text) { answer ->
-                        replyTv.text = answer
-                        emoFaceView.triggerMood(EmoFaceView.Mood.HAPPY, 2500L)
-                    }
+                    sendPromptToGemini(text, replyTv)
                 }
             }
         }
-        panel.addView(actionBtn)
+        btnRow.addView(actionBtn)
+
+        if (isAiChat) {
+            val micBtn = Button(this).apply {
+                text = "🎙 Mic"
+                setOnClickListener {
+                    startVoiceListening(inputEt, replyTv)
+                }
+            }
+            btnRow.addView(micBtn)
+        }
+
+        panel.addView(btnRow)
 
         val metrics = resources.displayMetrics
-        params.x = ((metrics.widthPixels - dp(260)) / 2).coerceAtLeast(dp(12))
-        params.y = dp(120)
+        params.x = ((metrics.widthPixels - dp(265)) / 2).coerceAtLeast(dp(12))
+        params.y = dp(110)
 
         isPanelVisible = true
         panel.visibility = View.VISIBLE
         windowManager.updateViewLayout(panel, params)
+    }
+
+    private fun startVoiceListening(inputEt: EditText, replyTv: TextView) {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            replyTv.text = "Speech recognition unavailable on this device."
+            return
+        }
+        try {
+            speechRecognizer?.destroy()
+            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+                setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        replyTv.text = "Listening..."
+                        emoFaceView.triggerMood(EmoFaceView.Mood.SURPRISED, 4000L)
+                    }
+                    override fun onBeginningOfSpeech() = Unit
+                    override fun onRmsChanged(rmsdB: Float) = Unit
+                    override fun onBufferReceived(buffer: ByteArray?) = Unit
+                    override fun onEndOfSpeech() {
+                        replyTv.text = "Processing..."
+                    }
+                    override fun onError(error: Int) {
+                        replyTv.text = "Didn't catch that (grant Mic permission in app)."
+                    }
+                    override fun onResults(results: Bundle?) {
+                        val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                        if (spoken.isNotBlank()) {
+                            inputEt.setText(spoken)
+                            sendPromptToGemini(spoken, replyTv)
+                        }
+                    }
+                    override fun onPartialResults(partialResults: Bundle?) = Unit
+                    override fun onEvent(eventType: Int, params: Bundle?) = Unit
+                })
+            }
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+            }
+            speechRecognizer?.startListening(intent)
+        } catch (_: Exception) {
+            replyTv.text = "Grant Microphone permission in EMO Float settings."
+        }
+    }
+
+    private fun sendPromptToGemini(text: String, replyTv: TextView) {
+        replyTv.text = "Thinking..."
+        emoFaceView.triggerMood(EmoFaceView.Mood.THINKING, 8000L)
+        queryGeminiForEmo(text) { answer ->
+            replyTv.text = answer
+            emoFaceView.triggerMood(EmoFaceView.Mood.HAPPY, 2500L)
+            speakOutLoud(answer)
+        }
     }
 
     private fun closeInteractivePanel() {

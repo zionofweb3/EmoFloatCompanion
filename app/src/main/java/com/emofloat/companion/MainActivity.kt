@@ -1,10 +1,13 @@
 package com.emofloat.companion
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.InputType
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
@@ -14,6 +17,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 
 class MainActivity : AppCompatActivity() {
 
@@ -38,7 +43,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val subtitleTv = TextView(this).apply {
-            text = "Tap: Favs/Recent Dock + Timer + AI • Long-press: Scratchpad • Double-tap or Shake: Color theme"
+            text = "Rub to pet • Tap for dock/torch/AI • Long-press for scratchpad • Voice & weather reactive"
             textSize = 13f
             setTextColor(0xFFA7B7D1.toInt())
             setPadding(0, 8, 0, 20)
@@ -66,8 +71,26 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val micPermBtn = Button(this).apply {
+            text = "3. Grant Mic & Camera Permissions (Voice & Torch)"
+            setOnClickListener {
+                val needed = mutableListOf<String>()
+                if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    needed.add(Manifest.permission.RECORD_AUDIO)
+                }
+                if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                    needed.add(Manifest.permission.CAMERA)
+                }
+                if (needed.isNotEmpty()) {
+                    ActivityCompat.requestPermissions(this@MainActivity, needed.toTypedArray(), 202)
+                } else {
+                    Toast.makeText(this@MainActivity, "Mic & Camera permissions already granted", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
         val usagePermBtn = Button(this).apply {
-            text = "3. Enable App-Aware Mood Access (Optional)"
+            text = "4. Enable App-Aware Mood Access (Optional)"
             setOnClickListener {
                 startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
             }
@@ -107,31 +130,55 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val accessoryBtn = Button(this).apply {
+            text = "Visor Accessory: ${EmoStateBus.currentAccessory.label}"
+            setOnClickListener {
+                val next = EmoStateBus.currentAccessory.next()
+                EmoStateBus.setAccessory(this@MainActivity, next)
+                text = "Visor Accessory: ${next.label}"
+            }
+        }
+
+        val bootCheckBox = CheckBox(this).apply {
+            text = "Auto-start EMO Float when phone reboots"
+            setTextColor(0xFFE2E8F0.toInt())
+            isChecked = EmoStateBus.autoStartOnBoot
+            setOnCheckedChangeListener { _, checked -> EmoStateBus.setAutoStartOnBoot(this@MainActivity, checked) }
+        }
+
+        val voiceCheckBox = CheckBox(this).apply {
+            text = "EMO speaks AI replies out loud (Robot TTS)"
+            setTextColor(0xFFE2E8F0.toInt())
+            isChecked = EmoStateBus.voiceSpeakEnabled
+            setOnCheckedChangeListener { _, checked -> EmoStateBus.setVoiceSpeak(this@MainActivity, checked) }
+        }
+
+        val breakCheckBox = CheckBox(this).apply {
+            text = "1-hour continuous screen-time stretch reminder"
+            setTextColor(0xFFE2E8F0.toInt())
+            isChecked = EmoStateBus.breakReminderEnabled
+            setOnCheckedChangeListener { _, checked -> EmoStateBus.setBreakReminder(this@MainActivity, checked) }
+        }
+
         val tuckCheckBox = CheckBox(this).apply {
             text = "Auto-tuck visor on screen edge when idle"
             setTextColor(0xFFE2E8F0.toInt())
             isChecked = EmoStateBus.edgeTuckEnabled
-            setOnCheckedChangeListener { _, checked ->
-                EmoStateBus.setEdgeTuck(this@MainActivity, checked)
-            }
+            setOnCheckedChangeListener { _, checked -> EmoStateBus.setEdgeTuck(this@MainActivity, checked) }
         }
 
         val clipCheckBox = CheckBox(this).apply {
             text = "Clipboard watch (quick bubbles for copied links/text)"
             setTextColor(0xFFE2E8F0.toInt())
             isChecked = EmoStateBus.clipboardWatchEnabled
-            setOnCheckedChangeListener { _, checked ->
-                EmoStateBus.setClipboardWatch(this@MainActivity, checked)
-            }
+            setOnCheckedChangeListener { _, checked -> EmoStateBus.setClipboardWatch(this@MainActivity, checked) }
         }
 
         val shakeCheckBox = CheckBox(this).apply {
             text = "Shake phone to clear bubbles & shuffle theme"
             setTextColor(0xFFE2E8F0.toInt())
             isChecked = EmoStateBus.shakeShuffleEnabled
-            setOnCheckedChangeListener { _, checked ->
-                EmoStateBus.setShakeShuffle(this@MainActivity, checked)
-            }
+            setOnCheckedChangeListener { _, checked -> EmoStateBus.setShakeShuffle(this@MainActivity, checked) }
         }
 
         val musicToggleBtn = Button(this).apply {
@@ -144,7 +191,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val aiHeaderTv = TextView(this).apply {
-            text = "Gemini API Key (for floating AI chat bubble):"
+            text = "Gemini API Key (for Voice & Text AI chat):"
             textSize = 15f
             setTextColor(0xFFFFFFFF.toInt())
             setPadding(0, 20, 0, 6)
@@ -162,6 +209,39 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 EmoStateBus.saveGeminiApiKey(this@MainActivity, apiKeyInput.text.toString())
                 Toast.makeText(this@MainActivity, "Gemini API key saved", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        val marketHeaderTv = TextView(this).apply {
+            text = "Market Price Alert (BTC, ETH, SOL, or XAU):"
+            textSize = 15f
+            setTextColor(0xFFFFFFFF.toInt())
+            setPadding(0, 20, 0, 6)
+        }
+
+        val symbolInput = EditText(this).apply {
+            hint = "Symbol (e.g. BTC or XAU)"
+            setHintTextColor(0xFF64748B.toInt())
+            setTextColor(0xFFFFFFFF.toInt())
+            setText(EmoStateBus.getMarketSymbol(this@MainActivity))
+        }
+
+        val targetPriceInput = EditText(this).apply {
+            hint = "Target USD Price (0 = off)"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setHintTextColor(0xFF64748B.toInt())
+            setTextColor(0xFFFFFFFF.toInt())
+            val savedTarget = EmoStateBus.getMarketTarget(this@MainActivity)
+            if (savedTarget > 0.0) setText(savedTarget.toString())
+        }
+
+        val saveMarketBtn = Button(this).apply {
+            text = "Save Market Alert"
+            setOnClickListener {
+                val sym = symbolInput.text.toString()
+                val target = targetPriceInput.text.toString().toDoubleOrNull() ?: 0.0
+                EmoStateBus.saveMarketAlert(this@MainActivity, sym, target)
+                Toast.makeText(this@MainActivity, "Market alert saved for $sym", Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -199,10 +279,15 @@ class MainActivity : AppCompatActivity() {
         root.addView(subtitleTv)
         root.addView(overlayBtn)
         root.addView(notifPermBtn)
+        root.addView(micPermBtn)
         root.addView(usagePermBtn)
         root.addView(startBtn)
         root.addView(stopBtn)
         root.addView(themeBtn)
+        root.addView(accessoryBtn)
+        root.addView(bootCheckBox)
+        root.addView(voiceCheckBox)
+        root.addView(breakCheckBox)
         root.addView(tuckCheckBox)
         root.addView(clipCheckBox)
         root.addView(shakeCheckBox)
@@ -210,6 +295,10 @@ class MainActivity : AppCompatActivity() {
         root.addView(aiHeaderTv)
         root.addView(apiKeyInput)
         root.addView(saveApiKeyBtn)
+        root.addView(marketHeaderTv)
+        root.addView(symbolInput)
+        root.addView(targetPriceInput)
+        root.addView(saveMarketBtn)
         root.addView(dockHeaderTv)
         root.addView(appListContainer)
         root.addView(saveDockBtn)
