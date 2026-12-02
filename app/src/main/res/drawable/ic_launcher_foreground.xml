@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer cyan glow rim -->
+    <path
+        android:fillColor="#2600F0FF"
+        android:pathData="M34,25h40c7.73,0 14,6.27 14,14v30c0,7.73 -6.27,14 -14,14H34c-7.73,0 -14,-6.27 -14,-14V39c0,-7.73 6.27,-14 14,-14z" />
+
+    <!-- Pure black rounded-square OLED visor -->
+    <path
+        android:fillColor="#000000"
+        android:strokeColor="#00F0FF"
+        android:strokeWidth="2.2"
+        android:pathData="M35.5,27h37c7.18,0 13,5.82 13,13v28c0,7.18 -5.82,13 -13,13h-37c-7.18,0 -13,-5.82 -13,-13V40c0,-7.18 5.82,-13 13,-13z" />
+
+    <!-- Left glowing cyan eye -->
+    <path
+        android:fillColor="#00F0FF"
+        android:pathData="M41.5,45.5L41.5,45.5A4.2,4.2 0 0,1 45.7,49.7L45.7,55.3A4.2,4.2 0 0,1 41.5,59.5L41.5,59.5A4.2,4.2 0 0,1 37.3,55.3L37.3,49.7A4.2,4.2 0 0,1 41.5,45.5z" />
+
+    <!-- Right glowing cyan eye -->
+    <path
+        android:fillColor="#00F0FF"
+        android:pathData="M66.5,45.5L66.5,45.5A4.2,4.2 0 0,1 70.7,49.7L70.7,55.3A4.2,4.2 0 0,1 66.5,59.5L66.5,59.5A4.2,4.2 0 0,1 62.3,55.3L62.3,49.7A4.2,4.2 0 0,1 66.5,45.5z" />
+
+    <!-- Subtle visor reflection highlight -->
+    <path
+        android:fillColor="#26FFFFFF"
+        android:pathData="M36,30.5h36c2.2,0 4,1.2 4,2.5c0,0.8 -1.8,1.2 -4,1.2H36c-2.2,0 -4,-0.4 -4,-1.2C32,31.7 33.8,30.5 36,30.5z" />
+</vector>

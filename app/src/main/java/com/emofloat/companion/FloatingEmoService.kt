@@ -240,7 +240,7 @@ class FloatingEmoService : Service() {
             Notification.Builder(this)
         }.setContentTitle(getString(R.string.emo_running_title))
             .setContentText(getString(R.string.emo_running_text))
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_emo_notif)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .build()
