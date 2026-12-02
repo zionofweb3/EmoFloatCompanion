@@ -23,7 +23,7 @@ class EmoFaceView @JvmOverloads constructor(
 ) : View(context, attrs, defStyleAttr) {
 
     enum class Mood {
-        IDLE, HAPPY, SURPRISED, DIZZY
+        IDLE, HAPPY, SURPRISED, DIZZY, SHY, THINKING
     }
 
     private var activeTheme = VisorTheme.CYAN
@@ -49,6 +49,12 @@ class EmoFaceView @JvmOverloads constructor(
         color = Color.parseColor("#2EFF9E")
         style = Paint.Style.FILL
         setShadowLayer(10f, 0f, 0f, Color.parseColor("#2EFF9E"))
+    }
+
+    private val timerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#FFB800")
+        style = Paint.Style.FILL
+        setShadowLayer(8f, 0f, 0f, Color.parseColor("#FFB800"))
     }
 
     private val barTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -99,6 +105,7 @@ class EmoFaceView @JvmOverloads constructor(
     private var targetPupilY = 0f
 
     private var isBlinking = false
+    private var isChasingDot = false
     private var animTime = 0f
     private var moodResetRunnable: Runnable? = null
     private val uiHandler = Handler(Looper.getMainLooper())
@@ -108,6 +115,7 @@ class EmoFaceView @JvmOverloads constructor(
         applyTheme(EmoStateBus.currentTheme)
         scheduleNextBlink()
         scheduleNextGlance()
+        scheduleIdleMiniGame()
     }
 
     fun applyTheme(theme: VisorTheme) {
@@ -138,6 +146,7 @@ class EmoFaceView @JvmOverloads constructor(
 
     fun triggerMood(newMood: Mood, durationMs: Long = 3200L) {
         mood = newMood
+        isChasingDot = false
         moodResetRunnable?.let { uiHandler.removeCallbacks(it) }
         if (newMood != Mood.IDLE && durationMs > 0L) {
             val resetAction = Runnable {
@@ -151,6 +160,7 @@ class EmoFaceView @JvmOverloads constructor(
     }
 
     fun setDragTilt(vx: Float, vy: Float) {
+        isChasingDot = false
         targetPupilX = (vx / 600f).coerceIn(-1f, 1f) * 8f
         targetPupilY = (vy / 600f).coerceIn(-1f, 1f) * 6f
     }
@@ -169,7 +179,7 @@ class EmoFaceView @JvmOverloads constructor(
     private fun scheduleNextGlance() {
         val delay = Random.nextLong(1800L, 4200L)
         uiHandler.postDelayed({
-            if (mood == Mood.IDLE && !isCharging) {
+            if (mood == Mood.IDLE && !isCharging && !isChasingDot) {
                 targetPupilX = Random.nextFloat() * 14f - 7f
                 targetPupilY = Random.nextFloat() * 10f - 5f
             }
@@ -177,10 +187,32 @@ class EmoFaceView @JvmOverloads constructor(
         }, delay)
     }
 
+    private fun scheduleIdleMiniGame() {
+        val delay = Random.nextLong(11000L, 20000L)
+        uiHandler.postDelayed({
+            if (mood == Mood.IDLE && !isCharging && !isMusicMode && !EmoStateBus.isSilentShyMode) {
+                isChasingDot = true
+                uiHandler.postDelayed({
+                    isChasingDot = false
+                    targetPupilX = 0f
+                    targetPupilY = 0f
+                }, 4200L)
+            }
+            scheduleIdleMiniGame()
+        }, delay)
+    }
+
     fun stepAnimation(dtSeconds: Float) {
         animTime += dtSeconds
-        pupilOffsetX += (targetPupilX - pupilOffsetX) * 0.18f
-        pupilOffsetY += (targetPupilY - pupilOffsetY) * 0.18f
+        if (isChasingDot) {
+            targetPupilX = cos(animTime * 4.2f) * 11f
+            targetPupilY = sin(animTime * 6.4f) * 7f
+        } else if (mood == Mood.THINKING) {
+            targetPupilX = sin(animTime * 5.5f) * 9f
+            targetPupilY = -5f
+        }
+        pupilOffsetX += (targetPupilX - pupilOffsetX) * 0.20f
+        pupilOffsetY += (targetPupilY - pupilOffsetY) * 0.20f
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -211,6 +243,7 @@ class EmoFaceView @JvmOverloads constructor(
         borderPaint.color = when {
             isCharging -> Color.parseColor("#662EFF9E")
             isMusicMode -> Color.argb(110, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
+            EmoStateBus.isSilentShyMode -> Color.parseColor("#5594A3B8")
             else -> Color.argb(75, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor))
         }
         canvas.drawRoundRect(headRect, cornerRadius, cornerRadius, borderPaint)
@@ -219,7 +252,25 @@ class EmoFaceView @JvmOverloads constructor(
             isCharging -> drawChargingDisplay(canvas, headRect)
             isMusicMode -> drawMusicVibingFace(canvas, headRect)
             isLowBatterySleepy -> drawSleepyLowBatteryFace(canvas, headRect)
+            EmoStateBus.isSilentShyMode && mood == Mood.IDLE -> drawSilentShyFace(canvas, headRect)
             else -> drawStandardFace(canvas, headRect)
+        }
+
+        if (isChasingDot && !isCharging && !isMusicMode) {
+            val dotX = headRect.centerX() + cos(animTime * 4.2f) * (headRect.width() * 0.30f)
+            val dotY = headRect.centerY() + sin(animTime * 6.4f) * (headRect.height() * 0.24f)
+            canvas.drawCircle(dotX, dotY, 3.2f, earCupPaint)
+        }
+
+        // Focus timer progress bar along bottom edge when active
+        val remaining = EmoStateBus.timerEndMillis - System.currentTimeMillis()
+        if (remaining > 0L && EmoStateBus.timerTotalMillis > 0L && !isCharging) {
+            val ratio = (remaining.toFloat() / EmoStateBus.timerTotalMillis.toFloat()).coerceIn(0f, 1f)
+            val barW = headRect.width() * 0.64f
+            val barLeft = headRect.centerX() - barW / 2f
+            val barTop = headRect.bottom - 9f
+            canvas.drawRoundRect(RectF(barLeft, barTop, barLeft + barW, barTop + 3.5f), 2f, 2f, barTrackPaint)
+            canvas.drawRoundRect(RectF(barLeft, barTop, barLeft + barW * ratio, barTop + 3.5f), 2f, 2f, timerPaint)
         }
 
         if (isMusicMode && !isCharging) {
@@ -230,12 +281,18 @@ class EmoFaceView @JvmOverloads constructor(
     }
 
     private fun drawStandardFace(canvas: Canvas, head: RectF) {
+        val contextScaleH = when (EmoStateBus.appContextMode) {
+            AppContextMode.FOCUS -> 0.82f
+            AppContextMode.HYPED -> 1.12f
+            AppContextMode.NEUTRAL -> 1.0f
+        }
         val eyeW = head.width() * 0.17f
         val baseEyeH = when {
             isBlinking -> 2.5f
             mood == Mood.SURPRISED -> head.height() * 0.27f
             mood == Mood.HAPPY -> head.height() * 0.11f
-            else -> head.height() * 0.22f
+            mood == Mood.THINKING -> head.height() * 0.15f
+            else -> head.height() * 0.22f * contextScaleH
         }
         val eyeY = head.centerY() - head.height() * 0.06f + pupilOffsetY
         val spacing = head.width() * 0.21f
@@ -258,6 +315,21 @@ class EmoFaceView @JvmOverloads constructor(
         val rightRect = RectF(rightX - eyeW / 2f, eyeY - baseEyeH / 2f, rightX + eyeW / 2f, eyeY + baseEyeH / 2f)
         canvas.drawRoundRect(leftRect, eyeW * 0.45f, eyeW * 0.45f, eyePaint)
         canvas.drawRoundRect(rightRect, eyeW * 0.45f, eyeW * 0.45f, eyePaint)
+    }
+
+    private fun drawSilentShyFace(canvas: Canvas, head: RectF) {
+        val eyeW = head.width() * 0.15f
+        val eyeH = if (isBlinking) 2.5f else head.height() * 0.13f
+        val eyeY = head.centerY() + 2f + pupilOffsetY * 0.4f
+        val spacing = head.width() * 0.20f
+
+        val leftRect = RectF(head.centerX() - spacing - eyeW / 2f, eyeY - eyeH / 2f, head.centerX() - spacing + eyeW / 2f, eyeY + eyeH / 2f)
+        val rightRect = RectF(head.centerX() + spacing - eyeW / 2f, eyeY - eyeH / 2f, head.centerX() + spacing + eyeW / 2f, eyeY + eyeH / 2f)
+        canvas.drawRoundRect(leftRect, eyeW * 0.4f, eyeW * 0.4f, eyePaint)
+        canvas.drawRoundRect(rightRect, eyeW * 0.4f, eyeW * 0.4f, eyePaint)
+
+        // Small "shh" dot indicator below center
+        canvas.drawCircle(head.centerX(), head.bottom - 14f, 2.5f, earCupPaint)
     }
 
     private fun drawSleepyLowBatteryFace(canvas: Canvas, head: RectF) {

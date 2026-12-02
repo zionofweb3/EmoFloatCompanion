@@ -15,18 +15,28 @@ enum class VisorTheme(val label: String, val primaryHex: String, val accentHex: 
     }
 }
 
+enum class AppContextMode {
+    NEUTRAL, FOCUS, HYPED
+}
+
 data class EmoBubbleEvent(
     val sender: String,
     val preview: String,
-    val appPackage: String
+    val appPackage: String,
+    val actionUrl: String? = null
 )
 
 object EmoStateBus {
     private const val PREFS_NAME = "emo_float_prefs"
     private const val KEY_DOCK_PACKAGES = "dock_packages"
+    private const val KEY_RECENT_PACKAGES = "recent_packages"
     private const val KEY_MANUAL_MUSIC = "manual_music_enabled"
     private const val KEY_THEME = "visor_theme"
     private const val KEY_EDGE_TUCK = "edge_tuck_enabled"
+    private const val KEY_CLIPBOARD_WATCH = "clipboard_watch_enabled"
+    private const val KEY_SHAKE_SHUFFLE = "shake_shuffle_enabled"
+    private const val KEY_GEMINI_KEY = "gemini_api_key"
+    private const val KEY_SCRATCHPAD_NOTE = "scratchpad_note"
 
     private val bubbleListeners = CopyOnWriteArrayList<(EmoBubbleEvent) -> Unit>()
     private val powerListeners = CopyOnWriteArrayList<(Boolean, Int) -> Unit>()
@@ -56,6 +66,26 @@ object EmoStateBus {
     @Volatile
     var edgeTuckEnabled: Boolean = true
         private set
+
+    @Volatile
+    var clipboardWatchEnabled: Boolean = true
+        private set
+
+    @Volatile
+    var shakeShuffleEnabled: Boolean = true
+        private set
+
+    @Volatile
+    var isSilentShyMode: Boolean = false
+
+    @Volatile
+    var appContextMode: AppContextMode = AppContextMode.NEUTRAL
+
+    @Volatile
+    var timerEndMillis: Long = 0L
+
+    @Volatile
+    var timerTotalMillis: Long = 0L
 
     val isEffectiveMusicPlaying: Boolean
         get() = manualMusicMode || autoMediaPlaying
@@ -151,10 +181,65 @@ object EmoStateBus {
             .apply()
     }
 
+    fun setClipboardWatch(context: Context, enabled: Boolean) {
+        clipboardWatchEnabled = enabled
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_CLIPBOARD_WATCH, enabled)
+            .apply()
+    }
+
+    fun setShakeShuffle(context: Context, enabled: Boolean) {
+        shakeShuffleEnabled = enabled
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SHAKE_SHUFFLE, enabled)
+            .apply()
+    }
+
+    fun saveGeminiApiKey(context: Context, key: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_GEMINI_KEY, key.trim())
+            .apply()
+    }
+
+    fun getGeminiApiKey(context: Context): String {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_GEMINI_KEY, "")
+            .orEmpty()
+    }
+
+    fun saveScratchpadNote(context: Context, note: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_SCRATCHPAD_NOTE, note)
+            .apply()
+    }
+
+    fun getScratchpadNote(context: Context): String {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SCRATCHPAD_NOTE, "")
+            .orEmpty()
+    }
+
+    fun startFocusTimer(minutes: Int) {
+        if (minutes <= 0) {
+            timerEndMillis = 0L
+            timerTotalMillis = 0L
+        } else {
+            val total = minutes * 60_000L
+            timerTotalMillis = total
+            timerEndMillis = System.currentTimeMillis() + total
+        }
+    }
+
     fun loadSettings(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         manualMusicMode = prefs.getBoolean(KEY_MANUAL_MUSIC, false)
         edgeTuckEnabled = prefs.getBoolean(KEY_EDGE_TUCK, true)
+        clipboardWatchEnabled = prefs.getBoolean(KEY_CLIPBOARD_WATCH, true)
+        shakeShuffleEnabled = prefs.getBoolean(KEY_SHAKE_SHUFFLE, true)
         val themeName = prefs.getString(KEY_THEME, VisorTheme.CYAN.name) ?: VisorTheme.CYAN.name
         currentTheme = try {
             VisorTheme.valueOf(themeName)
@@ -181,6 +266,24 @@ object EmoStateBus {
                 "com.android.camera2"
             )
         }
+        return raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.take(5)
+    }
+
+    fun recordRecentPackage(context: Context, pkg: String) {
+        if (pkg.isBlank() || pkg == context.packageName) return
+        val current = getRecentPackages(context).toMutableList()
+        current.remove(pkg)
+        current.add(0, pkg)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_RECENT_PACKAGES, current.take(5).joinToString(","))
+            .apply()
+    }
+
+    fun getRecentPackages(context: Context): List<String> {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_RECENT_PACKAGES, null)
+        if (raw.isNullOrBlank()) return emptyList()
         return raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.take(5)
     }
 }

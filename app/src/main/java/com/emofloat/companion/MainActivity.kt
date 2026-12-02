@@ -8,6 +8,7 @@ import android.provider.Settings
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -37,10 +38,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         val subtitleTv = TextView(this).apply {
-            text = "74dp compact visor • Auto music vibing • Edge-snap & tuck • Double-tap to switch color"
+            text = "Tap: Favs/Recent Dock + Timer + AI • Long-press: Scratchpad • Double-tap or Shake: Color theme"
             textSize = 13f
             setTextColor(0xFFA7B7D1.toInt())
-            setPadding(0, 8, 0, 24)
+            setPadding(0, 8, 0, 20)
         }
 
         val overlayBtn = Button(this).apply {
@@ -62,6 +63,13 @@ class MainActivity : AppCompatActivity() {
             text = "2. Enable Notification & Music Access"
             setOnClickListener {
                 startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            }
+        }
+
+        val usagePermBtn = Button(this).apply {
+            text = "3. Enable App-Aware Mood Access (Optional)"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
             }
         }
 
@@ -108,6 +116,24 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val clipCheckBox = CheckBox(this).apply {
+            text = "Clipboard watch (quick bubbles for copied links/text)"
+            setTextColor(0xFFE2E8F0.toInt())
+            isChecked = EmoStateBus.clipboardWatchEnabled
+            setOnCheckedChangeListener { _, checked ->
+                EmoStateBus.setClipboardWatch(this@MainActivity, checked)
+            }
+        }
+
+        val shakeCheckBox = CheckBox(this).apply {
+            text = "Shake phone to clear bubbles & shuffle theme"
+            setTextColor(0xFFE2E8F0.toInt())
+            isChecked = EmoStateBus.shakeShuffleEnabled
+            setOnCheckedChangeListener { _, checked ->
+                EmoStateBus.setShakeShuffle(this@MainActivity, checked)
+            }
+        }
+
         val musicToggleBtn = Button(this).apply {
             text = if (EmoStateBus.manualMusicMode) "Force Music Vibing: ON" else "Force Music Vibing: OFF (Auto Active)"
             setOnClickListener {
@@ -117,8 +143,30 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val aiHeaderTv = TextView(this).apply {
+            text = "Gemini API Key (for floating AI chat bubble):"
+            textSize = 15f
+            setTextColor(0xFFFFFFFF.toInt())
+            setPadding(0, 20, 0, 6)
+        }
+
+        val apiKeyInput = EditText(this).apply {
+            hint = "Paste Gemini API key (AIza...)"
+            setHintTextColor(0xFF64748B.toInt())
+            setTextColor(0xFFFFFFFF.toInt())
+            setText(EmoStateBus.getGeminiApiKey(this@MainActivity))
+        }
+
+        val saveApiKeyBtn = Button(this).apply {
+            text = "Save Gemini Key"
+            setOnClickListener {
+                EmoStateBus.saveGeminiApiKey(this@MainActivity, apiKeyInput.text.toString())
+                Toast.makeText(this@MainActivity, "Gemini API key saved", Toast.LENGTH_SHORT).show()
+            }
+        }
+
         val dockHeaderTv = TextView(this).apply {
-            text = "Select Dock Apps (up to 5):"
+            text = "Select Favorite Dock Apps (up to 5):"
             textSize = 16f
             setTextColor(0xFFFFFFFF.toInt())
             setPadding(0, 24, 0, 12)
@@ -151,11 +199,17 @@ class MainActivity : AppCompatActivity() {
         root.addView(subtitleTv)
         root.addView(overlayBtn)
         root.addView(notifPermBtn)
+        root.addView(usagePermBtn)
         root.addView(startBtn)
         root.addView(stopBtn)
         root.addView(themeBtn)
         root.addView(tuckCheckBox)
+        root.addView(clipCheckBox)
+        root.addView(shakeCheckBox)
         root.addView(musicToggleBtn)
+        root.addView(aiHeaderTv)
+        root.addView(apiKeyInput)
+        root.addView(saveApiKeyBtn)
         root.addView(dockHeaderTv)
         root.addView(appListContainer)
         root.addView(saveDockBtn)
