@@ -1,6 +1,5 @@
 package com.emofloat.companion
 
-import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -21,6 +20,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        EmoStateBus.loadSettings(this)
         selectedPackages.addAll(EmoStateBus.getDockPackages(this))
 
         val root = LinearLayout(this).apply {
@@ -37,7 +37,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val subtitleTv = TextView(this).apply {
-            text = "Rounded-square floating visor • Drag anywhere • Tap for app dock • Live notification bubbles"
+            text = "74dp compact visor • Auto music vibing • Edge-snap & tuck • Double-tap to switch color"
             textSize = 13f
             setTextColor(0xFFA7B7D1.toInt())
             setPadding(0, 8, 0, 24)
@@ -59,7 +59,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val notifPermBtn = Button(this).apply {
-            text = "2. Enable Notification Access"
+            text = "2. Enable Notification & Music Access"
             setOnClickListener {
                 startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
             }
@@ -90,13 +90,30 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val musicToggleBtn = Button(this).apply {
-            val initial = EmoStateBus.loadMusicMode(this@MainActivity)
-            text = if (initial) "Music Vibing Mode: ON" else "Music Vibing Mode: OFF"
+        val themeBtn = Button(this).apply {
+            text = "Visor Color: ${EmoStateBus.currentTheme.label}"
             setOnClickListener {
-                val next = !EmoStateBus.isMusicMode
-                EmoStateBus.setMusicMode(this@MainActivity, next)
-                text = if (next) "Music Vibing Mode: ON" else "Music Vibing Mode: OFF"
+                val next = EmoStateBus.currentTheme.next()
+                EmoStateBus.setTheme(this@MainActivity, next)
+                text = "Visor Color: ${next.label}"
+            }
+        }
+
+        val tuckCheckBox = CheckBox(this).apply {
+            text = "Auto-tuck visor on screen edge when idle"
+            setTextColor(0xFFE2E8F0.toInt())
+            isChecked = EmoStateBus.edgeTuckEnabled
+            setOnCheckedChangeListener { _, checked ->
+                EmoStateBus.setEdgeTuck(this@MainActivity, checked)
+            }
+        }
+
+        val musicToggleBtn = Button(this).apply {
+            text = if (EmoStateBus.manualMusicMode) "Force Music Vibing: ON" else "Force Music Vibing: OFF (Auto Active)"
+            setOnClickListener {
+                val next = !EmoStateBus.manualMusicMode
+                EmoStateBus.setManualMusicMode(this@MainActivity, next)
+                text = if (next) "Force Music Vibing: ON" else "Force Music Vibing: OFF (Auto Active)"
             }
         }
 
@@ -104,7 +121,7 @@ class MainActivity : AppCompatActivity() {
             text = "Select Dock Apps (up to 5):"
             textSize = 16f
             setTextColor(0xFFFFFFFF.toInt())
-            setPadding(0, 28, 0, 12)
+            setPadding(0, 24, 0, 12)
         }
 
         val appListContainer = LinearLayout(this).apply {
@@ -136,6 +153,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(notifPermBtn)
         root.addView(startBtn)
         root.addView(stopBtn)
+        root.addView(themeBtn)
+        root.addView(tuckCheckBox)
         root.addView(musicToggleBtn)
         root.addView(dockHeaderTv)
         root.addView(appListContainer)
@@ -173,15 +192,6 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             container.addView(checkBox)
-        }
-    }
-
-    override fun onResume() {
-        super.onResume()
-        val enabledListeners = Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
-        val cn = ComponentName(this, EmoNotificationListener::class.java).flattenToString()
-        if (enabledListeners?.contains(cn) == true) {
-            // Notification listener active
         }
     }
 }

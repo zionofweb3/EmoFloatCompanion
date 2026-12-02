@@ -11,6 +11,7 @@ import android.os.Looper
 import android.util.AttributeSet
 import android.view.View
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
@@ -25,40 +26,42 @@ class EmoFaceView @JvmOverloads constructor(
         IDLE, HAPPY, SURPRISED, DIZZY
     }
 
+    private var activeTheme = VisorTheme.CYAN
+
     private val visorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#000000")
         style = Paint.Style.FILL
     }
 
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#3800F0FF")
+        color = Color.parseColor("#4400F0FF")
         style = Paint.Style.STROKE
-        strokeWidth = 3f
+        strokeWidth = 2.5f
     }
 
     private val eyePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#00F0FF")
         style = Paint.Style.FILL
-        setShadowLayer(14f, 0f, 0f, Color.parseColor("#00F0FF"))
+        setShadowLayer(11f, 0f, 0f, Color.parseColor("#00F0FF"))
     }
 
     private val chargePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#2EFF9E")
         style = Paint.Style.FILL
-        setShadowLayer(12f, 0f, 0f, Color.parseColor("#2EFF9E"))
+        setShadowLayer(10f, 0f, 0f, Color.parseColor("#2EFF9E"))
     }
 
     private val barTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#24FFFFFF")
+        color = Color.parseColor("#28FFFFFF")
         style = Paint.Style.FILL
     }
 
     private val headphonePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#FF5CD6")
         style = Paint.Style.STROKE
-        strokeWidth = 7f
+        strokeWidth = 5.5f
         strokeCap = Paint.Cap.ROUND
-        setShadowLayer(12f, 0f, 0f, Color.parseColor("#FF5CD6"))
+        setShadowLayer(10f, 0f, 0f, Color.parseColor("#FF5CD6"))
     }
 
     private val earCupPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -68,13 +71,19 @@ class EmoFaceView @JvmOverloads constructor(
 
     private val notePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#FF8AE2")
-        textSize = 26f
+        textSize = 20f
+        isFakeBoldText = true
+    }
+
+    private val sleepyZPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#94A3B8")
+        textSize = 18f
         isFakeBoldText = true
     }
 
     private val chargeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#E8FFF5")
-        textSize = 21f
+        textSize = 16f
         isFakeBoldText = true
         textAlign = Paint.Align.CENTER
     }
@@ -96,8 +105,24 @@ class EmoFaceView @JvmOverloads constructor(
 
     init {
         setLayerType(LAYER_TYPE_SOFTWARE, null)
+        applyTheme(EmoStateBus.currentTheme)
         scheduleNextBlink()
         scheduleNextGlance()
+    }
+
+    fun applyTheme(theme: VisorTheme) {
+        activeTheme = theme
+        val primaryColor = Color.parseColor(theme.primaryHex)
+        val accentColor = Color.parseColor(theme.accentHex)
+
+        eyePaint.color = primaryColor
+        eyePaint.setShadowLayer(11f, 0f, 0f, primaryColor)
+
+        headphonePaint.color = accentColor
+        headphonePaint.setShadowLayer(10f, 0f, 0f, accentColor)
+        earCupPaint.color = accentColor
+        notePaint.color = accentColor
+        invalidate()
     }
 
     fun setPowerState(charging: Boolean, percent: Int) {
@@ -126,8 +151,8 @@ class EmoFaceView @JvmOverloads constructor(
     }
 
     fun setDragTilt(vx: Float, vy: Float) {
-        targetPupilX = (vx / 600f).coerceIn(-1f, 1f) * 10f
-        targetPupilY = (vy / 600f).coerceIn(-1f, 1f) * 8f
+        targetPupilX = (vx / 600f).coerceIn(-1f, 1f) * 8f
+        targetPupilY = (vy / 600f).coerceIn(-1f, 1f) * 6f
     }
 
     private fun scheduleNextBlink() {
@@ -145,8 +170,8 @@ class EmoFaceView @JvmOverloads constructor(
         val delay = Random.nextLong(1800L, 4200L)
         uiHandler.postDelayed({
             if (mood == Mood.IDLE && !isCharging) {
-                targetPupilX = Random.nextFloat() * 18f - 9f
-                targetPupilY = Random.nextFloat() * 12f - 6f
+                targetPupilX = Random.nextFloat() * 14f - 7f
+                targetPupilY = Random.nextFloat() * 10f - 5f
             }
             scheduleNextGlance()
         }, delay)
@@ -164,35 +189,40 @@ class EmoFaceView @JvmOverloads constructor(
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        val pad = if (isMusicMode) 18f else 10f
-        val headRect = RectF(pad, pad + 6f, w - pad, h - pad + 4f)
+        val pad = if (isMusicMode) 14f else 8f
+        val headRect = RectF(pad, pad + 5f, w - pad, h - pad + 3f)
         val cornerRadius = headRect.width() * 0.28f
+        val isLowBatterySleepy = !isCharging && batteryPercent <= 15 && mood == Mood.IDLE
 
         canvas.save()
 
-        if (isMusicMode) {
+        if (isMusicMode && !isCharging) {
             val beat = sin(animTime * 9.5f)
-            val sway = cos(animTime * 4.75f) * 4.5f
-            val bobY = -kotlin.math.abs(beat) * 7f
+            val sway = cos(animTime * 4.75f) * 3.5f
+            val bobY = -abs(beat) * 5.5f
             canvas.translate(sway, bobY)
             canvas.rotate(sway * 0.8f, headRect.centerX(), headRect.centerY())
         }
 
         canvas.drawRoundRect(headRect, cornerRadius, cornerRadius, visorPaint)
+
+        val primaryColor = Color.parseColor(activeTheme.primaryHex)
+        val accentColor = Color.parseColor(activeTheme.accentHex)
         borderPaint.color = when {
-            isCharging -> Color.parseColor("#552EFF9E")
-            isMusicMode -> Color.parseColor("#66FF5CD6")
-            else -> Color.parseColor("#3800F0FF")
+            isCharging -> Color.parseColor("#662EFF9E")
+            isMusicMode -> Color.argb(110, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
+            else -> Color.argb(75, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor))
         }
         canvas.drawRoundRect(headRect, cornerRadius, cornerRadius, borderPaint)
 
         when {
             isCharging -> drawChargingDisplay(canvas, headRect)
             isMusicMode -> drawMusicVibingFace(canvas, headRect)
+            isLowBatterySleepy -> drawSleepyLowBatteryFace(canvas, headRect)
             else -> drawStandardFace(canvas, headRect)
         }
 
-        if (isMusicMode) {
+        if (isMusicMode && !isCharging) {
             drawHeadphonesAndNotes(canvas, headRect)
         }
 
@@ -202,12 +232,12 @@ class EmoFaceView @JvmOverloads constructor(
     private fun drawStandardFace(canvas: Canvas, head: RectF) {
         val eyeW = head.width() * 0.17f
         val baseEyeH = when {
-            isBlinking -> 3f
+            isBlinking -> 2.5f
             mood == Mood.SURPRISED -> head.height() * 0.27f
             mood == Mood.HAPPY -> head.height() * 0.11f
             else -> head.height() * 0.22f
         }
-        val eyeY = head.centerY() - head.height() * 0.08f + pupilOffsetY
+        val eyeY = head.centerY() - head.height() * 0.06f + pupilOffsetY
         val spacing = head.width() * 0.21f
         val leftX = head.centerX() - spacing + pupilOffsetX
         val rightX = head.centerX() + spacing + pupilOffsetX
@@ -230,6 +260,22 @@ class EmoFaceView @JvmOverloads constructor(
         canvas.drawRoundRect(rightRect, eyeW * 0.45f, eyeW * 0.45f, eyePaint)
     }
 
+    private fun drawSleepyLowBatteryFace(canvas: Canvas, head: RectF) {
+        val eyeW = head.width() * 0.20f
+        val eyeH = head.height() * 0.07f
+        val droop = sin(animTime * 2.2f) * 2f
+        val eyeY = head.centerY() + droop
+        val spacing = head.width() * 0.21f
+
+        val leftRect = RectF(head.centerX() - spacing - eyeW / 2f, eyeY - eyeH / 2f, head.centerX() - spacing + eyeW / 2f, eyeY + eyeH / 2f)
+        val rightRect = RectF(head.centerX() + spacing - eyeW / 2f, eyeY - eyeH / 2f, head.centerX() + spacing + eyeW / 2f, eyeY + eyeH / 2f)
+        canvas.drawRoundRect(leftRect, 4f, 4f, eyePaint)
+        canvas.drawRoundRect(rightRect, 4f, 4f, eyePaint)
+
+        val zRise = ((animTime * 16f) % 24f)
+        canvas.drawText("zZ", head.right - 26f, head.top + 22f - zRise * 0.5f, sleepyZPaint)
+    }
+
     private fun drawMusicVibingFace(canvas: Canvas, head: RectF) {
         val spacing = head.width() * 0.21f
         val eyeY = head.centerY() - head.height() * 0.14f
@@ -246,19 +292,19 @@ class EmoFaceView @JvmOverloads constructor(
         }
 
         val barCount = 7
-        val eqWidth = head.width() * 0.56f
+        val eqWidth = head.width() * 0.58f
         val eqLeft = head.centerX() - eqWidth / 2f
         val eqBottom = head.bottom - head.height() * 0.13f
-        val maxBarH = head.height() * 0.20f
-        val gap = 5f
-        val barW = ((eqWidth - gap * (barCount - 1)) / barCount).coerceAtLeast(4f)
+        val maxBarH = head.height() * 0.21f
+        val gap = 4f
+        val barW = ((eqWidth - gap * (barCount - 1)) / barCount).coerceAtLeast(3f)
 
         for (i in 0 until barCount) {
-            val wave = kotlin.math.abs(sin(animTime * 11f + i * 0.9f))
-            val barH = (maxBarH * (0.25f + 0.75f * wave)).coerceAtLeast(5f)
+            val wave = abs(sin(animTime * 11f + i * 0.9f))
+            val barH = (maxBarH * (0.25f + 0.75f * wave)).coerceAtLeast(4f)
             val bx = eqLeft + i * (barW + gap)
             val rect = RectF(bx, eqBottom - barH, bx + barW, eqBottom)
-            canvas.drawRoundRect(rect, 3f, 3f, eyePaint)
+            canvas.drawRoundRect(rect, 2.5f, 2.5f, eyePaint)
         }
     }
 
@@ -270,26 +316,26 @@ class EmoFaceView @JvmOverloads constructor(
         drawBoltIcon(canvas, head.centerX() - spacing, eyeY, boltSize)
         drawBoltIcon(canvas, head.centerX() + spacing, eyeY, boltSize)
 
-        val barWidth = head.width() * 0.68f
-        val barHeight = head.height() * 0.21f
+        val barWidth = head.width() * 0.70f
+        val barHeight = head.height() * 0.22f
         val barLeft = head.centerX() - barWidth / 2f
         val barTop = head.bottom - head.height() * 0.31f
         val trackRect = RectF(barLeft, barTop, barLeft + barWidth, barTop + barHeight)
 
-        canvas.drawRoundRect(trackRect, 10f, 10f, barTrackPaint)
+        canvas.drawRoundRect(trackRect, 8f, 8f, barTrackPaint)
 
-        val animatedPulse = (sin(animTime * 5f) * 0.03f)
+        val animatedPulse = sin(animTime * 5f) * 0.03f
         val fillRatio = ((batteryPercent / 100f) + animatedPulse).coerceIn(0.08f, 1f)
         val fillRect = RectF(barLeft + 2f, barTop + 2f, barLeft + 2f + (barWidth - 4f) * fillRatio, barTop + barHeight - 2f)
-        canvas.drawRoundRect(fillRect, 8f, 8f, chargePaint)
+        canvas.drawRoundRect(fillRect, 6f, 6f, chargePaint)
 
-        canvas.drawText("⚡ $batteryPercent%", head.centerX(), barTop + barHeight * 0.72f, chargeTextPaint)
+        canvas.drawText("⚡$batteryPercent%", head.centerX(), barTop + barHeight * 0.74f, chargeTextPaint)
 
         for (i in 0 until 3) {
             val progress = ((animTime * 0.7f + i * 0.33f) % 1f)
-            val sparkX = head.left + head.width() * (0.2f + i * 0.3f) + sin(animTime * 8f + i) * 6f
+            val sparkX = head.left + head.width() * (0.2f + i * 0.3f) + sin(animTime * 8f + i) * 5f
             val sparkY = head.top + head.height() * (0.75f - progress * 0.6f)
-            canvas.drawCircle(sparkX, sparkY, 3.2f * (1f - progress * 0.5f), chargePaint)
+            canvas.drawCircle(sparkX, sparkY, 2.6f * (1f - progress * 0.5f), chargePaint)
         }
     }
 
@@ -310,7 +356,7 @@ class EmoFaceView @JvmOverloads constructor(
     private fun drawHappyArcEye(canvas: Canvas, cx: Float, cy: Float, r: Float) {
         val arcPaint = Paint(eyePaint).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 7f
+            strokeWidth = 5.5f
             strokeCap = Paint.Cap.ROUND
         }
         val rect = RectF(cx - r, cy - r * 0.5f, cx + r, cy + r * 0.9f)
@@ -320,7 +366,7 @@ class EmoFaceView @JvmOverloads constructor(
     private fun drawDizzyEye(canvas: Canvas, cx: Float, cy: Float, r: Float) {
         val spiralPaint = Paint(eyePaint).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 5f
+            strokeWidth = 4f
             strokeCap = Paint.Cap.ROUND
         }
         val path = Path()
@@ -338,20 +384,20 @@ class EmoFaceView @JvmOverloads constructor(
 
     private fun drawHeadphonesAndNotes(canvas: Canvas, head: RectF) {
         val bandRect = RectF(
-            head.left - 4f,
-            head.top - 14f,
-            head.right + 4f,
-            head.centerY() + 8f
+            head.left - 3f,
+            head.top - 11f,
+            head.right + 3f,
+            head.centerY() + 6f
         )
         canvas.drawArc(bandRect, 180f, 180f, false, headphonePaint)
 
-        val cupW = 14f
-        val cupH = 34f
+        val cupW = 11f
+        val cupH = 26f
         val cupY = head.centerY() - cupH / 2f
-        canvas.drawRoundRect(RectF(head.left - cupW + 2f, cupY, head.left + 4f, cupY + cupH), 7f, 7f, earCupPaint)
-        canvas.drawRoundRect(RectF(head.right - 4f, cupY, head.right + cupW - 2f, cupY + cupH), 7f, 7f, earCupPaint)
+        canvas.drawRoundRect(RectF(head.left - cupW + 2f, cupY, head.left + 3f, cupY + cupH), 5.5f, 5.5f, earCupPaint)
+        canvas.drawRoundRect(RectF(head.right - 3f, cupY, head.right + cupW - 2f, cupY + cupH), 5.5f, 5.5f, earCupPaint)
 
-        val noteRise = ((animTime * 28f) % 36f)
-        canvas.drawText("♪", head.right + 4f, head.top + 14f - noteRise * 0.5f, notePaint)
+        val noteRise = ((animTime * 24f) % 28f)
+        canvas.drawText("♪", head.right + 2f, head.top + 12f - noteRise * 0.5f, notePaint)
     }
 }

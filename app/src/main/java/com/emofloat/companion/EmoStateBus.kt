@@ -3,10 +3,17 @@ package com.emofloat.companion
 import android.content.Context
 import java.util.concurrent.CopyOnWriteArrayList
 
-data class DockAppItem(
-    val packageName: String,
-    val label: String
-)
+enum class VisorTheme(val label: String, val primaryHex: String, val accentHex: String) {
+    CYAN("Neon Cyan", "#00F0FF", "#FF5CD6"),
+    PINK("Cyber Pink", "#FF4FD8", "#00F0FF"),
+    GREEN("Matrix Green", "#2EFF9E", "#00E5FF"),
+    AMBER("Warm Amber", "#FFB800", "#FF6B35");
+
+    fun next(): VisorTheme {
+        val values = entries
+        return values[(ordinal + 1) % values.size]
+    }
+}
 
 data class EmoBubbleEvent(
     val sender: String,
@@ -17,11 +24,14 @@ data class EmoBubbleEvent(
 object EmoStateBus {
     private const val PREFS_NAME = "emo_float_prefs"
     private const val KEY_DOCK_PACKAGES = "dock_packages"
-    private const val KEY_MUSIC_MODE = "music_mode_enabled"
+    private const val KEY_MANUAL_MUSIC = "manual_music_enabled"
+    private const val KEY_THEME = "visor_theme"
+    private const val KEY_EDGE_TUCK = "edge_tuck_enabled"
 
     private val bubbleListeners = CopyOnWriteArrayList<(EmoBubbleEvent) -> Unit>()
     private val powerListeners = CopyOnWriteArrayList<(Boolean, Int) -> Unit>()
     private val musicListeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
+    private val themeListeners = CopyOnWriteArrayList<(VisorTheme) -> Unit>()
 
     @Volatile
     var isCharging: Boolean = false
@@ -32,8 +42,23 @@ object EmoStateBus {
         private set
 
     @Volatile
-    var isMusicMode: Boolean = false
+    var manualMusicMode: Boolean = false
         private set
+
+    @Volatile
+    var autoMediaPlaying: Boolean = false
+        private set
+
+    @Volatile
+    var currentTheme: VisorTheme = VisorTheme.CYAN
+        private set
+
+    @Volatile
+    var edgeTuckEnabled: Boolean = true
+        private set
+
+    val isEffectiveMusicPlaying: Boolean
+        get() = manualMusicMode || autoMediaPlaying
 
     fun addBubbleListener(listener: (EmoBubbleEvent) -> Unit) {
         bubbleListeners.add(listener)
@@ -54,11 +79,20 @@ object EmoStateBus {
 
     fun addMusicListener(listener: (Boolean) -> Unit) {
         musicListeners.add(listener)
-        listener(isMusicMode)
+        listener(isEffectiveMusicPlaying)
     }
 
     fun removeMusicListener(listener: (Boolean) -> Unit) {
         musicListeners.remove(listener)
+    }
+
+    fun addThemeListener(listener: (VisorTheme) -> Unit) {
+        themeListeners.add(listener)
+        listener(currentTheme)
+    }
+
+    fun removeThemeListener(listener: (VisorTheme) -> Unit) {
+        themeListeners.remove(listener)
     }
 
     fun postBubble(event: EmoBubbleEvent) {
@@ -75,22 +109,58 @@ object EmoStateBus {
         }
     }
 
-    fun setMusicMode(context: Context, enabled: Boolean) {
-        isMusicMode = enabled
+    fun setManualMusicMode(context: Context, enabled: Boolean) {
+        manualMusicMode = enabled
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putBoolean(KEY_MUSIC_MODE, enabled)
+            .putBoolean(KEY_MANUAL_MUSIC, enabled)
             .apply()
-        for (listener in musicListeners) {
-            listener(enabled)
+        notifyMusicChanged()
+    }
+
+    fun setAutoMediaPlaying(playing: Boolean) {
+        if (autoMediaPlaying != playing) {
+            autoMediaPlaying = playing
+            notifyMusicChanged()
         }
     }
 
-    fun loadMusicMode(context: Context): Boolean {
-        val saved = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_MUSIC_MODE, false)
-        isMusicMode = saved
-        return saved
+    private fun notifyMusicChanged() {
+        val active = isEffectiveMusicPlaying
+        for (listener in musicListeners) {
+            listener(active)
+        }
+    }
+
+    fun setTheme(context: Context, theme: VisorTheme) {
+        currentTheme = theme
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_THEME, theme.name)
+            .apply()
+        for (listener in themeListeners) {
+            listener(theme)
+        }
+    }
+
+    fun setEdgeTuck(context: Context, enabled: Boolean) {
+        edgeTuckEnabled = enabled
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_EDGE_TUCK, enabled)
+            .apply()
+    }
+
+    fun loadSettings(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        manualMusicMode = prefs.getBoolean(KEY_MANUAL_MUSIC, false)
+        edgeTuckEnabled = prefs.getBoolean(KEY_EDGE_TUCK, true)
+        val themeName = prefs.getString(KEY_THEME, VisorTheme.CYAN.name) ?: VisorTheme.CYAN.name
+        currentTheme = try {
+            VisorTheme.valueOf(themeName)
+        } catch (_: Exception) {
+            VisorTheme.CYAN
+        }
     }
 
     fun saveDockPackages(context: Context, packages: List<String>) {
