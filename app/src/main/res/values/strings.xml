@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">EMO Float</string>
+    <string name="emo_channel_name">EMO Companion Service</string>
+    <string name="emo_channel_desc">Keeps the floating EMO visor active on screen</string>
+    <string name="emo_running_title">EMO Float is active</string>
+    <string name="emo_running_text">Tap the visor to open your quick-launch app dock</string>
+</resources>
