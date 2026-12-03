@@ -1015,6 +1015,12 @@ class FloatingEmoService : Service(), SensorEventListener {
             toggleAppDock(forceClose = true)
             startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         })
+        toolStrip.addView(makeChip("Move") {
+            val all = EmoBodyMotion.entries
+            val next = all[(all.indexOf(EmoStateBus.currentMotion) + 1) % all.size]
+            EmoStateBus.currentMotion = next
+            Toast.makeText(this, "Motion: ${next.label}", Toast.LENGTH_SHORT).show()
+        })
         toolStrip.addView(makeChip("Hat") {
             val nextAcc = EmoStateBus.currentAccessory.next()
             EmoStateBus.setAccessory(this, nextAcc)

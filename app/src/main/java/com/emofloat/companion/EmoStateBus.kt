@@ -32,6 +32,15 @@ enum class WeatherEffect {
     CLEAR, SUNNY, RAIN, COLD
 }
 
+enum class EmoBodyMotion(val label: String) {
+    IDLE("Idle"),
+    TURN("Turn"),
+    RUN("Run"),
+    CLAP("Clap"),
+    JUMP("Jump"),
+    DANCE("Dance")
+}
+
 enum class AppContextMode {
     NEUTRAL, FOCUS, HYPED
 }
@@ -126,6 +135,9 @@ object EmoStateBus {
 
     @Volatile
     var isSpeakingVoice: Boolean = false
+
+    @Volatile
+    var currentMotion: EmoBodyMotion = EmoBodyMotion.IDLE
 
     @Volatile
     var weatherEffect: WeatherEffect = WeatherEffect.CLEAR
